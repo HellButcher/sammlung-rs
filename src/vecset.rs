@@ -50,6 +50,7 @@ use core::{
     ops,
 };
 
+use alloc::alloc::{Allocator, Global};
 use alloc::vec::Vec;
 
 /// A set backed by a sorted `Vec<T>` with binary search for lookups.
@@ -98,8 +99,8 @@ use alloc::vec::Vec;
 /// variants allocate and return a new `VecSet`. In-place operators (`|=`, `&=`, `^=`, `-=`)
 /// mutate `self` directly.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct VecSet<T: Ord> {
-    values: Vec<T>,
+pub struct VecSet<T: Ord, A: Allocator = Global> {
+    values: Vec<T, A>,
 }
 
 impl<T: Ord> VecSet<T> {
@@ -117,7 +118,7 @@ impl<T: Ord> VecSet<T> {
     /// ```
     #[inline]
     pub const fn new() -> Self {
-        VecSet { values: Vec::new() }
+        Self { values: Vec::new() }
     }
 
     /// Create a new empty `VecSet` with reserved capacity for at least `cap` elements.
@@ -136,8 +137,72 @@ impl<T: Ord> VecSet<T> {
     /// ```
     #[inline]
     pub fn with_capacity(cap: usize) -> Self {
+        Self::with_capacity_in(cap, Global)
+    }
+
+    /// Construct a `VecSet` from an iterator over sorted, deduplicated elements.
+    ///
+    /// **Caller must guarantee** that the iterator yields elements in ascending order with no
+    /// duplicates. Violating this precondition results in undefined behavior for set operations.
+    ///
+    /// # Arguments
+    ///
+    /// * `iter` — An iterator yielding sorted, unique elements of type `T`.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// # use sammlung::VecSet;
+    ///
+    /// let set = VecSet::from_sorted_iter(vec![1, 3, 5].into_iter());
+    /// assert_eq!(set.len(), 3);
+    /// ```
+    #[inline]
+    pub fn from_sorted_iter<I: IntoIterator<Item = T>>(iter: I) -> Self {
         VecSet {
-            values: Vec::with_capacity(cap),
+            values: iter.into_iter().collect(),
+        }
+    }
+}
+
+impl<T: Ord, A: Allocator> VecSet<T, A> {
+    /// Create a new empty `VecSet`.
+    ///
+    /// This is a `const fn` and can be called in const contexts.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// # use sammlung::VecSet;
+    ///
+    /// let set: VecSet<i32> = VecSet::new();
+    /// assert!(set.is_empty());
+    /// ```
+    #[inline]
+    pub fn new_in(alloc: A) -> Self {
+        Self {
+            values: Vec::new_in(alloc),
+        }
+    }
+
+    /// Create a new empty `VecSet` with reserved capacity for at least `cap` elements.
+    ///
+    /// # Arguments
+    ///
+    /// * `cap` — The minimum number of elements to reserve space for.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// # use sammlung::VecSet;
+    ///
+    /// let set: VecSet<i32> = VecSet::with_capacity(100);
+    /// assert!(set.is_empty());
+    /// ```
+    #[inline]
+    pub fn with_capacity_in(cap: usize, alloc: A) -> Self {
+        Self {
+            values: Vec::with_capacity_in(cap, alloc),
         }
     }
 
@@ -184,8 +249,8 @@ impl<T: Ord> VecSet<T> {
     /// assert_eq!(set.len(), 5);
     /// ```
     #[inline]
-    pub const fn from_sorted_vec(values: Vec<T>) -> Self {
-        VecSet { values }
+    pub const fn from_sorted_vec(values: Vec<T, A>) -> Self {
+        Self { values }
     }
 
     /// Construct a `VecSet` from an iterator over sorted, deduplicated elements.
@@ -206,10 +271,10 @@ impl<T: Ord> VecSet<T> {
     /// assert_eq!(set.len(), 3);
     /// ```
     #[inline]
-    pub fn from_sorted_iter<I: IntoIterator<Item = T>>(iter: I) -> Self {
-        VecSet {
-            values: iter.into_iter().collect(),
-        }
+    pub fn from_sorted_iter_in<I: IntoIterator<Item = T>>(iter: I, alloc: A) -> Self {
+        let mut r = VecSet::new_in(alloc);
+        r.values.extend(iter);
+        r
     }
 
     /// Perform an in-place union with a sorted iterator.
@@ -695,15 +760,15 @@ impl<T: Ord> VecSet<T> {
     }
 }
 
-impl<T: Ord> Default for VecSet<T> {
+impl<T: Ord, A: Allocator + Default> Default for VecSet<T, A> {
     /// Creates an empty `VecSet`.
     #[inline]
     fn default() -> Self {
-        VecSet::new()
+        VecSet::new_in(A::default())
     }
 }
 
-impl<T: Ord> From<Vec<T>> for VecSet<T> {
+impl<T: Ord, A: Allocator> From<Vec<T, A>> for VecSet<T, A> {
     /// Converts a `Vec<T>` into a `VecSet` by sorting and deduplicating.
     ///
     /// # Example
@@ -716,7 +781,7 @@ impl<T: Ord> From<Vec<T>> for VecSet<T> {
     /// assert_eq!(set.len(), 3); // {1, 2, 3}
     /// ```
     #[inline]
-    fn from(mut vec: Vec<T>) -> Self {
+    fn from(mut vec: Vec<T, A>) -> Self {
         vec.sort();
         vec.dedup();
         VecSet { values: vec }
@@ -761,11 +826,11 @@ impl<T: Ord> FromIterator<T> for VecSet<T> {
 }
 
 pub type Iter<'a, T> = core::slice::Iter<'a, T>;
-pub type IntoIter<T> = alloc::vec::IntoIter<T>;
+pub type IntoIter<T, A> = alloc::vec::IntoIter<T, A>;
 
-impl<T: Ord> IntoIterator for VecSet<T> {
+impl<T: Ord, A: Allocator> IntoIterator for VecSet<T, A> {
     type Item = T;
-    type IntoIter = IntoIter<T>;
+    type IntoIter = IntoIter<T, A>;
 
     #[inline]
     fn into_iter(self) -> Self::IntoIter {
@@ -773,7 +838,7 @@ impl<T: Ord> IntoIterator for VecSet<T> {
     }
 }
 
-impl<'a, T: Ord> IntoIterator for &'a VecSet<T> {
+impl<'a, T: Ord, A: Allocator> IntoIterator for &'a VecSet<T, A> {
     type Item = &'a T;
     type IntoIter = Iter<'a, T>;
 
@@ -783,7 +848,7 @@ impl<'a, T: Ord> IntoIterator for &'a VecSet<T> {
     }
 }
 
-impl<T: Ord> Extend<T> for VecSet<T> {
+impl<T: Ord, A: Allocator> Extend<T> for VecSet<T, A> {
     /// Extends the set with elements from an iterator.
     ///
     /// Each element is inserted in sorted order (duplicates are silently skipped).
@@ -801,7 +866,7 @@ impl<T: Ord> Extend<T> for VecSet<T> {
     }
 }
 
-impl<'a, T: 'a + Ord + Copy> Extend<&'a T> for VecSet<T> {
+impl<'a, T: 'a + Ord + Copy, A: Allocator> Extend<&'a T> for VecSet<T, A> {
     /// Extends the set with copies of elements from an iterator of references.
     #[inline]
     fn extend<I: IntoIterator<Item = &'a T>>(&mut self, iter: I) {
@@ -817,13 +882,13 @@ impl<'a, T: 'a + Ord + Copy> Extend<&'a T> for VecSet<T> {
     }
 }
 
-impl<T: Ord + fmt::Debug> fmt::Debug for VecSet<T> {
+impl<T: Ord + fmt::Debug, A: Allocator> fmt::Debug for VecSet<T, A> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_set().entries(self.values.iter()).finish()
     }
 }
 
-impl<T: Ord> ops::Deref for VecSet<T> {
+impl<T: Ord, A: Allocator> ops::Deref for VecSet<T, A> {
     type Target = [T];
 
     /// Dereferences the `VecSet` to a slice, enabling indexing and slicing.
@@ -1065,57 +1130,63 @@ impl<'a, T: Ord> Iterator for Union<'a, T> {
 
 impl<T: Ord> FusedIterator for Union<'_, T> {}
 
-impl<T: Ord + Clone> ops::BitOr<&'_ VecSet<T>> for &VecSet<T> {
-    type Output = VecSet<T>;
+impl<T: Ord + Clone, A: Allocator + Clone> ops::BitOr<&'_ VecSet<T, A>> for &VecSet<T, A> {
+    type Output = VecSet<T, A>;
 
     /// The `\|` operator — returns a new `VecSet` containing the union of both sets.
     ///
     /// Equivalent to `self.union(rhs).cloned().collect()`, but allocates the result.
-    fn bitor(self, rhs: &VecSet<T>) -> Self::Output {
-        VecSet::from_sorted_iter(self.union(rhs).cloned())
+    fn bitor(self, rhs: &VecSet<T, A>) -> Self::Output {
+        let alloc = self.values.allocator().clone();
+        VecSet::from_sorted_iter_in(self.union(rhs).cloned(), alloc)
     }
 }
 
-impl<T: Ord + Clone> ops::BitAnd<&'_ VecSet<T>> for &VecSet<T> {
-    type Output = VecSet<T>;
+impl<T: Ord + Clone, A: Allocator + Clone> ops::BitAnd<&'_ VecSet<T, A>> for &VecSet<T, A> {
+    type Output = VecSet<T, A>;
 
     /// The `&` operator — returns a new `VecSet` containing the intersection of both sets.
-    fn bitand(self, rhs: &VecSet<T>) -> Self::Output {
-        VecSet::from_sorted_iter(self.intersection(rhs).cloned())
+    fn bitand(self, rhs: &VecSet<T, A>) -> Self::Output {
+        let alloc = self.values.allocator().clone();
+        VecSet::from_sorted_iter_in(self.intersection(rhs).cloned(), alloc)
     }
 }
 
-impl<T: Ord + Clone> ops::BitXor<&'_ VecSet<T>> for &VecSet<T> {
-    type Output = VecSet<T>;
+impl<T: Ord + Clone, A: Allocator + Clone> ops::BitXor<&'_ VecSet<T, A>> for &VecSet<T, A> {
+    type Output = VecSet<T, A>;
 
     /// The `^` operator — returns a new `VecSet` containing the symmetric difference of both sets.
-    fn bitxor(self, rhs: &VecSet<T>) -> Self::Output {
-        VecSet::from_sorted_iter(self.symmetric_difference(rhs).cloned())
+    fn bitxor(self, rhs: &VecSet<T, A>) -> Self::Output {
+        let alloc = self.values.allocator().clone();
+        VecSet::from_sorted_iter_in(self.symmetric_difference(rhs).cloned(), alloc)
     }
 }
 
-impl<T: Ord + Clone> ops::Sub<&'_ VecSet<T>> for &VecSet<T> {
-    type Output = VecSet<T>;
+impl<T: Ord + Clone, A: Allocator + Clone> ops::Sub<&'_ VecSet<T, A>> for &VecSet<T, A> {
+    type Output = VecSet<T, A>;
 
     /// The `-` operator — returns a new `VecSet` containing the difference of both sets.
-    fn sub(self, rhs: &VecSet<T>) -> Self::Output {
-        VecSet::from_sorted_iter(self.difference(rhs).cloned())
+    fn sub(self, rhs: &VecSet<T, A>) -> Self::Output {
+        let alloc = self.values.allocator().clone();
+        VecSet::from_sorted_iter_in(self.difference(rhs).cloned(), alloc)
     }
 }
 
-impl<T: Ord + Clone> ops::BitOrAssign<&'_ VecSet<T>> for VecSet<T> {
+impl<T: Ord + Clone, A: Allocator, B: Allocator> ops::BitOrAssign<&'_ VecSet<T, B>>
+    for VecSet<T, A>
+{
     /// The `\|=` operator — in-place union with a borrowed set.
-    fn bitor_assign(&mut self, rhs: &VecSet<T>) {
+    fn bitor_assign(&mut self, rhs: &VecSet<T, B>) {
         self.union_assign_sorted(rhs.iter().cloned());
     }
 }
 
-impl<T: Ord> ops::BitOrAssign<VecSet<T>> for VecSet<T> {
+impl<T: Ord, A: Allocator> ops::BitOrAssign<VecSet<T, A>> for VecSet<T, A> {
     /// The `\|=` operator — in-place union with an owned set.
     ///
     /// Optimized by swapping with the RHS when it has greater capacity, then merging.
     #[inline]
-    fn bitor_assign(&mut self, mut rhs: VecSet<T>) {
+    fn bitor_assign(&mut self, mut rhs: VecSet<T, A>) {
         if self.values.capacity() < rhs.len() {
             core::mem::swap(self, &mut rhs);
         }
@@ -1123,9 +1194,9 @@ impl<T: Ord> ops::BitOrAssign<VecSet<T>> for VecSet<T> {
     }
 }
 
-impl<T: Ord> ops::BitAndAssign<&'_ VecSet<T>> for VecSet<T> {
+impl<T: Ord, A: Allocator, B: Allocator> ops::BitAndAssign<&'_ VecSet<T, B>> for VecSet<T, A> {
     /// The `&=` operator — in-place intersection with a borrowed set.
-    fn bitand_assign(&mut self, rhs: &VecSet<T>) {
+    fn bitand_assign(&mut self, rhs: &VecSet<T, B>) {
         let mut current = rhs.iter().peekable();
         self.values.retain(|value| {
             while let Some(other) = current.peek() {
@@ -1145,27 +1216,29 @@ impl<T: Ord> ops::BitAndAssign<&'_ VecSet<T>> for VecSet<T> {
     }
 }
 
-impl<T: Ord> ops::BitAndAssign<VecSet<T>> for VecSet<T> {
+impl<T: Ord, A: Allocator, B: Allocator> ops::BitAndAssign<VecSet<T, B>> for VecSet<T, A> {
     /// The `&=` operator — in-place intersection with an owned set.
     #[inline]
-    fn bitand_assign(&mut self, rhs: VecSet<T>) {
+    fn bitand_assign(&mut self, rhs: VecSet<T, B>) {
         self.bitand_assign(&rhs);
     }
 }
 
-impl<T: Ord + Clone> ops::BitXorAssign<&'_ VecSet<T>> for VecSet<T> {
+impl<T: Ord + Clone, A: Allocator, B: Allocator> ops::BitXorAssign<&'_ VecSet<T, B>>
+    for VecSet<T, A>
+{
     /// The `^=` operator — in-place symmetric difference with a borrowed set.
-    fn bitxor_assign(&mut self, rhs: &VecSet<T>) {
+    fn bitxor_assign(&mut self, rhs: &VecSet<T, B>) {
         self.symmetric_difference_assign_sorted(rhs.iter().cloned());
     }
 }
 
-impl<T: Ord> ops::BitXorAssign<VecSet<T>> for VecSet<T> {
+impl<T: Ord, A: Allocator> ops::BitXorAssign<VecSet<T, A>> for VecSet<T, A> {
     /// The `^=` operator — in-place symmetric difference with an owned set.
     ///
     /// Optimized by swapping with the RHS when it has greater capacity, then merging.
     #[inline]
-    fn bitxor_assign(&mut self, mut rhs: VecSet<T>) {
+    fn bitxor_assign(&mut self, mut rhs: VecSet<T, A>) {
         if self.values.capacity() < rhs.len() {
             core::mem::swap(self, &mut rhs);
         }
@@ -1173,9 +1246,9 @@ impl<T: Ord> ops::BitXorAssign<VecSet<T>> for VecSet<T> {
     }
 }
 
-impl<T: Ord> ops::SubAssign<&'_ VecSet<T>> for VecSet<T> {
+impl<T: Ord, A: Allocator, B: Allocator> ops::SubAssign<&'_ VecSet<T, B>> for VecSet<T, A> {
     /// The `-=` operator — in-place difference with a borrowed set.
-    fn sub_assign(&mut self, rhs: &VecSet<T>) {
+    fn sub_assign(&mut self, rhs: &VecSet<T, B>) {
         let mut current = rhs.iter().peekable();
         self.values.retain(|value| {
             while let Some(other) = current.peek() {
@@ -1195,10 +1268,10 @@ impl<T: Ord> ops::SubAssign<&'_ VecSet<T>> for VecSet<T> {
     }
 }
 
-impl<T: Ord> ops::SubAssign<VecSet<T>> for VecSet<T> {
+impl<T: Ord, A: Allocator, B: Allocator> ops::SubAssign<VecSet<T, B>> for VecSet<T, A> {
     /// The `-=` operator — in-place difference with an owned set.
     #[inline]
-    fn sub_assign(&mut self, rhs: VecSet<T>) {
+    fn sub_assign(&mut self, rhs: VecSet<T, B>) {
         self.sub_assign(&rhs);
     }
 }

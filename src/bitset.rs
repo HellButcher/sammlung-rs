@@ -44,99 +44,64 @@ use core::{cmp, fmt, hash::Hash, iter::FusedIterator, marker::PhantomData, ops, 
 
 type Word = u128;
 
-use alloc::alloc::Layout;
-#[cfg(feature = "unstable")]
-use alloc::alloc::{Allocator, Global};
-#[cfg(not(feature = "unstable"))]
-use alloc::alloc::{GlobalAlloc as Allocator, handle_alloc_error};
-#[cfg(all(not(feature = "unstable"), feature = "std"))]
-use std::alloc::System as Global;
+use alloc::alloc::{Allocator, Global, Layout, handle_alloc_error};
 
-macro_rules! unstable_alloc_generics {
-    (
-        $(#[$m:meta])*
-        $v:vis struct $name:ident $( <$($generics:tt),*> )? {
-            $($body:tt)*
-        }
-    ) => {
-        #[cfg(feature = "unstable")]
-        $(#[$m])*
-        $v struct $name<$($($generics,)*)?A: alloc::alloc::Allocator = alloc::alloc::Global> {
-            $($body)*
-        }
-
-        #[cfg(all(not(feature = "unstable"), feature = "std"))]
-        $(#[$m])*
-        $v struct $name<$($($generics,)*)? A: alloc::alloc::GlobalAlloc = std::alloc::System> {
-            $($body)*
-        }
-        #[cfg(not(any(feature = "unstable", feature = "std")))]
-        $(#[$m])*
-        $v struct $name<$($($generics,)*)? A: alloc::alloc::GlobalAlloc> {
-            $($body)*
-        }
-    };
+/// A bit-packed set backed by a manually managed `Vec<u128>`. Each bit position `i` represents
+/// whether the value `i` is present.
+///
+/// No map payload — this is a pure set (boolean presence). Insert, remove, and contains are all
+/// O(1) with excellent cache locality and minimal memory: one bit per possible value.
+///
+/// # Best for
+///
+/// Lower values (typically < 2^16). Memory cost scales with the highest value, not the number of
+/// set bits, so this is not suited for sparse or large-value domains. For example, tracking values
+/// in the range 0–65535 uses only ~8 KB.
+///
+/// # Generic allocator
+///
+/// `BitSet` is generic over an [`Allocator`] (defaulting to the system allocator). This allows
+/// constructing bit sets with custom allocators via [`new_in`](BitSet::new_in) and
+/// [`with_capacity_in`](BitSet::with_capacity_in).
+///
+/// # Example
+///
+/// ```
+/// # use sammlung::BitSet;
+///
+/// let mut set = BitSet::with_capacity(100);
+/// set.insert(5);
+/// set.insert(42);
+/// assert!(set.contains(5));
+/// assert!(!set.contains(7));
+/// assert_eq!(set.len(), 2);
+/// ```
+///
+/// # Set operations
+///
+/// `BitSet` supports standard set operations via both method calls and operator overloads:
+///
+/// | Operation | Method | Operator |
+/// |---|---|---|
+/// | Union | `.union(other)` | `a | b` |
+/// | Intersection | `.intersection(other)` | `a & b` |
+/// | Difference | `.difference(other)` | `a - b` |
+/// | Symmetric difference | `.symmetric_difference(other)` | `a ^ b` |
+///
+/// The iterator-based methods return zero-allocation iterators that borrow both sets. The operator
+/// variants (`|=`, `&=`, `^=`, `-=`) mutate `self` in place.
+///
+/// # Memory layout
+///
+/// Internally, each `u128` word holds 128 bits. Capacity grows geometrically (powers of two) to
+/// amortize reallocation cost. The `capacity()` method reports the number of *values* that fit, not
+/// the number of words.
+pub struct BitSet<A: Allocator = Global> {
+    bits: NonNull<Word>,
+    capacity_words: usize,
+    alloc: A,
 }
 
-unstable_alloc_generics! {
-    /// A bit-packed set backed by a manually managed `Vec<u128>`. Each bit position `i` represents
-    /// whether the value `i` is present.
-    ///
-    /// No map payload — this is a pure set (boolean presence). Insert, remove, and contains are all
-    /// O(1) with excellent cache locality and minimal memory: one bit per possible value.
-    ///
-    /// # Best for
-    ///
-    /// Lower values (typically < 2^16). Memory cost scales with the highest value, not the number of
-    /// set bits, so this is not suited for sparse or large-value domains. For example, tracking values
-    /// in the range 0–65535 uses only ~8 KB.
-    ///
-    /// # Generic allocator
-    ///
-    /// `BitSet` is generic over an [`Allocator`] (defaulting to the system allocator). This allows
-    /// constructing bit sets with custom allocators via [`new_in`](BitSet::new_in) and
-    /// [`with_capacity_in`](BitSet::with_capacity_in).
-    ///
-    /// # Example
-    ///
-    /// ```
-    /// # use sammlung::BitSet;
-    ///
-    /// let mut set = BitSet::with_capacity(100);
-    /// set.insert(5);
-    /// set.insert(42);
-    /// assert!(set.contains(5));
-    /// assert!(!set.contains(7));
-    /// assert_eq!(set.len(), 2);
-    /// ```
-    ///
-    /// # Set operations
-    ///
-    /// `BitSet` supports standard set operations via both method calls and operator overloads:
-    ///
-    /// | Operation | Method | Operator |
-    /// |---|---|---|
-    /// | Union | `.union(other)` | `a | b` |
-    /// | Intersection | `.intersection(other)` | `a & b` |
-    /// | Difference | `.difference(other)` | `a - b` |
-    /// | Symmetric difference | `.symmetric_difference(other)` | `a ^ b` |
-    ///
-    /// The iterator-based methods return zero-allocation iterators that borrow both sets. The operator
-    /// variants (`|=`, `&=`, `^=`, `-=`) mutate `self` in place.
-    ///
-    /// # Memory layout
-    ///
-    /// Internally, each `u128` word holds 128 bits. Capacity grows geometrically (powers of two) to
-    /// amortize reallocation cost. The `capacity()` method reports the number of *values* that fit, not
-    /// the number of words.
-    pub struct BitSet {
-        bits: NonNull<Word>,
-        capacity_words: usize,
-        alloc: A,
-    }
-}
-
-#[cfg(any(feature = "unstable", feature = "std"))]
 impl BitSet {
     /// Create a new empty `BitSet` using the default system allocator.
     ///
@@ -242,52 +207,6 @@ impl<A: Allocator> BitSet<A> {
         self.capacity_words << Word::BITS.ilog2()
     }
 
-    #[cfg(not(feature = "unstable"))]
-    fn resize(&mut self, new_capacity_words: usize) {
-        let old_capacity = self.capacity_words;
-        if old_capacity == new_capacity_words {
-        } else if new_capacity_words == 0 {
-            // deallocate
-            let old_layout = Layout::array::<Word>(old_capacity).unwrap();
-            let old_ptr = self.bits.as_ptr().cast();
-            self.bits = NonNull::dangling();
-            self.capacity_words = 0;
-            unsafe {
-                self.alloc.dealloc(old_ptr, old_layout);
-            }
-        } else if old_capacity == 0 {
-            // allocate
-            let new_layout = Layout::array::<Word>(new_capacity_words).unwrap();
-            let new_bits = unsafe {
-                NonNull::new(self.alloc.alloc_zeroed(new_layout).cast())
-                    .unwrap_or_else(|| handle_alloc_error(new_layout))
-            };
-            self.bits = new_bits;
-            self.capacity_words = new_capacity_words;
-        } else {
-            // reallocate
-            let old_layout = Layout::array::<Word>(old_capacity).unwrap();
-            let new_layout = Layout::array::<Word>(new_capacity_words).unwrap();
-            let old_ptr = self.bits.as_ptr().cast();
-            let new_bits: NonNull<Word> = unsafe {
-                NonNull::new(
-                    self.alloc
-                        .realloc(old_ptr, old_layout, new_layout.size())
-                        .cast(),
-                )
-                .unwrap_or_else(|| handle_alloc_error(new_layout))
-            };
-            unsafe {
-                for i in old_capacity..new_capacity_words {
-                    new_bits.as_ptr().add(i).write(0);
-                }
-            }
-            self.bits = new_bits;
-            self.capacity_words = new_capacity_words;
-        }
-    }
-
-    #[cfg(feature = "unstable")]
     fn resize(&mut self, new_capacity_words: usize) {
         let old_capacity = self.capacity_words;
         if old_capacity == new_capacity_words {
@@ -303,7 +222,13 @@ impl<A: Allocator> BitSet<A> {
         } else if old_capacity == 0 {
             // allocate
             let new_layout = Layout::array::<Word>(new_capacity_words).unwrap();
-            let new_bits = self.alloc.allocate_zeroed(new_layout).unwrap().cast();
+            let Ok(new_bits) = self
+                .alloc
+                .allocate_zeroed(new_layout)
+                .map(NonNull::cast::<Word>)
+            else {
+                handle_alloc_error(new_layout);
+            };
             self.bits = new_bits;
             self.capacity_words = new_capacity_words;
         } else {
@@ -311,18 +236,18 @@ impl<A: Allocator> BitSet<A> {
             let old_layout = Layout::array::<Word>(old_capacity).unwrap();
             let new_layout = Layout::array::<Word>(new_capacity_words).unwrap();
             let old_ptr = self.bits.cast();
-            let new_bits: NonNull<Word> = unsafe {
+            let Ok(new_bits) = (unsafe {
                 if old_layout.size() >= new_layout.size() {
                     self.alloc
                         .grow_zeroed(old_ptr, old_layout, new_layout)
-                        .unwrap()
-                        .cast()
+                        .map(NonNull::cast::<Word>)
                 } else {
                     self.alloc
                         .shrink(old_ptr, old_layout, new_layout)
-                        .unwrap()
-                        .cast()
+                        .map(NonNull::cast::<Word>)
                 }
+            }) else {
+                handle_alloc_error(new_layout);
             };
             unsafe {
                 for i in old_capacity..new_capacity_words {
@@ -919,7 +844,6 @@ impl<M: sealed::MergeOp> MergedIter<'_, M> {
     /// assert_eq!(rest.len(), 3); // {2, 3, 4} remain
     /// ```
     #[inline]
-    #[cfg(any(feature = "unstable", feature = "std"))]
     pub fn rest_as_set(&self) -> BitSet {
         self.rest_as_set_in(Global)
     }

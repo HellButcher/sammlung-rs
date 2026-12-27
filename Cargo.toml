@@ -9,6 +9,7 @@ edition = "2024"
 readme = "README.md"
 keywords = ["bitset", "data-structures", "vecset", "vecmap", "collections"]
 categories = ["data-structures"]
+rust-version = "1.100"
 
 [features]
 default = ["std"]

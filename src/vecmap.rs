@@ -42,7 +42,10 @@
 
 use core::{fmt, ops};
 
-use alloc::vec::Vec;
+use alloc::{
+    alloc::{Allocator, Global},
+    vec::Vec,
+};
 
 /// A map backed by two parallel sorted `Vec`s (keys and values) that uses binary search for lookups.
 ///
@@ -86,9 +89,9 @@ use alloc::vec::Vec;
 /// map.entry("key").or_insert_with(|| 99);
 /// ```
 #[derive(Clone, PartialEq, Eq, Ord, PartialOrd, Hash)]
-pub struct VecMap<K: Ord, V> {
-    keys: Vec<K>,
-    values: Vec<V>,
+pub struct VecMap<K: Ord, V, A: Allocator = Global> {
+    keys: Vec<K, A>,
+    values: Vec<V, A>,
 }
 
 impl<K: Ord, V> VecMap<K, V> {
@@ -128,9 +131,56 @@ impl<K: Ord, V> VecMap<K, V> {
     /// ```
     #[inline]
     pub fn with_capacity(cap: usize) -> Self {
+        Self::with_capacity_in(cap, Global)
+    }
+}
+
+impl<K: Ord, V, A: Allocator> VecMap<K, V, A> {
+    /// Create a new empty `VecMap`.
+    ///
+    /// This is a `const fn` and can be called in const contexts.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// # use sammlung::VecMap;
+    ///
+    /// let map: VecMap<i32, &str> = VecMap::new();
+    /// assert!(map.is_empty());
+    /// ```
+    #[inline]
+    pub fn new_in(alloc: A) -> Self
+    where
+        A: Clone,
+    {
+        Self {
+            keys: Vec::new_in(alloc.clone()),
+            values: Vec::new_in(alloc),
+        }
+    }
+
+    /// Create a new empty `VecMap` with reserved capacity for at least `cap` key-value pairs.
+    ///
+    /// # Arguments
+    ///
+    /// * `cap` — The minimum number of entries to reserve space for.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// # use sammlung::VecMap;
+    ///
+    /// let map: VecMap<i32, i32> = VecMap::with_capacity(100);
+    /// assert!(map.is_empty());
+    /// ```
+    #[inline]
+    pub fn with_capacity_in(cap: usize, alloc: A) -> Self
+    where
+        A: Clone,
+    {
         VecMap {
-            keys: Vec::with_capacity(cap),
-            values: Vec::with_capacity(cap),
+            keys: Vec::with_capacity_in(cap, alloc.clone()),
+            values: Vec::with_capacity_in(cap, alloc),
         }
     }
 
@@ -323,7 +373,7 @@ impl<K: Ord, V> VecMap<K, V> {
     /// assert_eq!(map.get(&"hello"), Some(&2));
     /// ```
     #[inline]
-    pub fn entry(&mut self, key: K) -> Entry<'_, K, V> {
+    pub fn entry(&mut self, key: K) -> Entry<'_, K, V, A> {
         match self.keys.binary_search(&key) {
             Ok(pos) => Entry::Occupied(OccupiedEntry {
                 map: self,
@@ -391,7 +441,7 @@ impl<K: Ord, V> VecMap<K, V> {
     /// assert_eq!(map.get(&1), Some(&vec![1, 2]));
     /// ```
     #[inline]
-    pub fn first_entry(&mut self) -> Option<OccupiedEntry<'_, K, V>> {
+    pub fn first_entry(&mut self) -> Option<OccupiedEntry<'_, K, V, A>> {
         if self.keys.is_empty() {
             None
         } else {
@@ -406,7 +456,7 @@ impl<K: Ord, V> VecMap<K, V> {
     ///
     /// The returned [`OccupiedEntry`] allows inspecting and mutating the value in place.
     #[inline]
-    pub fn last_entry(&mut self) -> Option<OccupiedEntry<'_, K, V>> {
+    pub fn last_entry(&mut self) -> Option<OccupiedEntry<'_, K, V, A>> {
         if self.keys.is_empty() {
             None
         } else {
@@ -550,7 +600,7 @@ impl<K: Ord, V> VecMap<K, V> {
     /// assert_eq!(keys, vec![1, 2]);
     /// ```
     #[inline]
-    pub fn into_keys(self) -> Vec<K> {
+    pub fn into_keys(self) -> Vec<K, A> {
         self.keys
     }
 
@@ -571,7 +621,7 @@ impl<K: Ord, V> VecMap<K, V> {
     /// assert_eq!(values, vec!["a", "b"]);
     /// ```
     #[inline]
-    pub fn into_values(self) -> Vec<V> {
+    pub fn into_values(self) -> Vec<V, A> {
         self.values
     }
 
@@ -707,14 +757,14 @@ impl<K: Ord, V> VecMap<K, V> {
     }
 }
 
-impl<K: Ord, V> Default for VecMap<K, V> {
+impl<K: Ord, V, A: Allocator + Clone + Default> Default for VecMap<K, V, A> {
     /// Creates an empty `VecMap`.
     fn default() -> Self {
-        Self::new()
+        Self::new_in(A::default())
     }
 }
 
-impl<K: Ord, V> ops::Index<&K> for VecMap<K, V> {
+impl<K: Ord, V, A: Allocator> ops::Index<&K> for VecMap<K, V, A> {
     type Output = V;
 
     /// Index into the map by key. Panics if the key is not found.
@@ -739,7 +789,7 @@ impl<K: Ord, V> ops::Index<&K> for VecMap<K, V> {
     }
 }
 
-impl<K: Ord, V> ops::IndexMut<&K> for VecMap<K, V> {
+impl<K: Ord, V, A: Allocator> ops::IndexMut<&K> for VecMap<K, V, A> {
     /// Mutable index into the map by key. Panics if the key is not found.
     ///
     /// # Panics
@@ -750,7 +800,7 @@ impl<K: Ord, V> ops::IndexMut<&K> for VecMap<K, V> {
     }
 }
 
-impl<K: Ord, V> Extend<(K, V)> for VecMap<K, V> {
+impl<K: Ord, V, A: Allocator> Extend<(K, V)> for VecMap<K, V, A> {
     /// Extends the map with key-value pairs from an iterator.
     ///
     /// Each pair is inserted in sorted order. If a key already exists, it is not overwritten.
@@ -768,37 +818,40 @@ impl<K: Ord, V> Extend<(K, V)> for VecMap<K, V> {
     }
 }
 
-impl<K: Ord, V> FromIterator<(K, V)> for VecMap<K, V> {
+impl<K: Ord, V, A: Allocator + Clone + Default> FromIterator<(K, V)> for VecMap<K, V, A> {
     /// Collects key-value pairs from an iterator into a `VecMap`.
     #[inline]
     fn from_iter<T: IntoIterator<Item = (K, V)>>(iter: T) -> Self {
         let iter = iter.into_iter();
         let (size_hint, _) = iter.size_hint();
-        let mut map = VecMap::with_capacity(size_hint);
+        let mut map = VecMap::with_capacity_in(size_hint, A::default());
         map.extend(iter);
         map
     }
 }
 
-impl<K: Ord, V, const N: usize> From<[(K, V); N]> for VecMap<K, V> {
+impl<K: Ord, V, const N: usize, A: Allocator + Clone + Default> From<[(K, V); N]>
+    for VecMap<K, V, A>
+{
     /// Converts an array of `(K, V)` pairs into a `VecMap`.
     ///
     /// Later duplicate keys silently overwrite earlier ones (via [`insert()`](VecMap::insert)).
     #[inline]
     fn from(array: [(K, V); N]) -> Self {
-        let mut map = VecMap::with_capacity(N);
+        let mut map = VecMap::with_capacity_in(N, A::default());
         map.extend(array);
         map
     }
 }
 
-pub type IntoIter<K, V> = core::iter::Zip<alloc::vec::IntoIter<K>, alloc::vec::IntoIter<V>>;
+pub type IntoIter<K, V, A> =
+    core::iter::Zip<alloc::vec::IntoIter<K, A>, alloc::vec::IntoIter<V, A>>;
 pub type Iter<'a, K, V> = core::iter::Zip<core::slice::Iter<'a, K>, core::slice::Iter<'a, V>>;
 pub type IterMut<'a, K, V> = core::iter::Zip<core::slice::Iter<'a, K>, core::slice::IterMut<'a, V>>;
 
-impl<K: Ord, V> IntoIterator for VecMap<K, V> {
+impl<K: Ord, V, A: Allocator> IntoIterator for VecMap<K, V, A> {
     type Item = (K, V);
-    type IntoIter = IntoIter<K, V>;
+    type IntoIter = IntoIter<K, V, A>;
 
     #[inline]
     fn into_iter(self) -> Self::IntoIter {
@@ -806,7 +859,7 @@ impl<K: Ord, V> IntoIterator for VecMap<K, V> {
     }
 }
 
-impl<'a, K: Ord, V> IntoIterator for &'a VecMap<K, V> {
+impl<'a, K: Ord, V, A: Allocator> IntoIterator for &'a VecMap<K, V, A> {
     type Item = (&'a K, &'a V);
     type IntoIter = Iter<'a, K, V>;
 
@@ -816,7 +869,7 @@ impl<'a, K: Ord, V> IntoIterator for &'a VecMap<K, V> {
     }
 }
 
-impl<'a, K: Ord, V> IntoIterator for &'a mut VecMap<K, V> {
+impl<'a, K: Ord, V, A: Allocator> IntoIterator for &'a mut VecMap<K, V, A> {
     type Item = (&'a K, &'a mut V);
     type IntoIter = IterMut<'a, K, V>;
 
@@ -851,11 +904,11 @@ impl<'a, K: Ord, V> IntoIterator for &'a mut VecMap<K, V> {
 ///     }
 /// }
 /// ```
-pub enum Entry<'a, K: Ord, V> {
+pub enum Entry<'a, K: Ord, V, A: Allocator = Global> {
     /// An occupied entry — the key exists in the map.
-    Occupied(OccupiedEntry<'a, K, V>),
+    Occupied(OccupiedEntry<'a, K, V, A>),
     /// A vacant entry — the key does not exist; insertion is possible.
-    Vacant(VacantEntry<'a, K, V>),
+    Vacant(VacantEntry<'a, K, V, A>),
 }
 
 /// A handle to an existing key-value pair in a [`VecMap`].
@@ -875,8 +928,8 @@ pub enum Entry<'a, K: Ord, V> {
 ///     println!("Value: {:?}", entry.get());  // [1, 2]
 /// }
 /// ```
-pub struct OccupiedEntry<'a, K: Ord, V> {
-    map: &'a mut VecMap<K, V>,
+pub struct OccupiedEntry<'a, K: Ord, V, A: Allocator = Global> {
+    map: &'a mut VecMap<K, V, A>,
     index: usize,
 }
 
@@ -900,13 +953,13 @@ pub struct OccupiedEntry<'a, K: Ord, V> {
 /// }
 /// assert_eq!(map.get(&1), Some(&"one"));
 /// ```
-pub struct VacantEntry<'a, K: Ord, V> {
-    map: &'a mut VecMap<K, V>,
+pub struct VacantEntry<'a, K: Ord, V, A: Allocator = Global> {
+    map: &'a mut VecMap<K, V, A>,
     index: usize,
     key: K,
 }
 
-impl<'a, K: Ord, V> Entry<'a, K, V> {
+impl<'a, K: Ord, V, A: Allocator> Entry<'a, K, V, A> {
     /// Returns the index of this entry in the underlying key and value vectors.
     ///
     /// # Example
@@ -1049,7 +1102,7 @@ impl<'a, K: Ord, V> Entry<'a, K, V> {
     }
 }
 
-impl<'a, K: Ord, V> OccupiedEntry<'a, K, V> {
+impl<'a, K: Ord, V, A: Allocator> OccupiedEntry<'a, K, V, A> {
     /// Returns the index of this entry in the underlying key and value vectors.
     #[inline]
     pub fn index(&self) -> usize {
@@ -1134,7 +1187,7 @@ impl<'a, K: Ord, V> OccupiedEntry<'a, K, V> {
     }
 }
 
-impl<'a, K: Ord, V> VacantEntry<'a, K, V> {
+impl<'a, K: Ord, V, A: Allocator> VacantEntry<'a, K, V, A> {
     /// Returns the index where insertion will occur.
     #[inline]
     pub fn index(&self) -> usize {
@@ -1197,7 +1250,7 @@ impl<'a, K: Ord, V> VacantEntry<'a, K, V> {
     /// assert_eq!(map.get(&1), Some(&vec![1, 2]));
     /// ```
     #[inline]
-    pub fn insert_entry(self, value: V) -> OccupiedEntry<'a, K, V> {
+    pub fn insert_entry(self, value: V) -> OccupiedEntry<'a, K, V, A> {
         self.map.keys.insert(self.index, self.key);
         self.map.values.insert(self.index, value);
         OccupiedEntry {
@@ -1207,7 +1260,7 @@ impl<'a, K: Ord, V> VacantEntry<'a, K, V> {
     }
 }
 
-impl<K: Ord + fmt::Debug, V: fmt::Debug> fmt::Debug for VecMap<K, V> {
+impl<K: Ord + fmt::Debug, V: fmt::Debug, A: Allocator> fmt::Debug for VecMap<K, V, A> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_map()
             .entries(self.keys.iter().zip(self.values.iter()))
@@ -1215,13 +1268,13 @@ impl<K: Ord + fmt::Debug, V: fmt::Debug> fmt::Debug for VecMap<K, V> {
     }
 }
 
-impl<K: Ord + fmt::Debug, V> fmt::Debug for VacantEntry<'_, K, V> {
+impl<K: Ord + fmt::Debug, V, A: Allocator> fmt::Debug for VacantEntry<'_, K, V, A> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_tuple("VacantEntry").field(self.key()).finish()
     }
 }
 
-impl<K: Ord + fmt::Debug, V: fmt::Debug> fmt::Debug for OccupiedEntry<'_, K, V> {
+impl<K: Ord + fmt::Debug, V: fmt::Debug, A: Allocator> fmt::Debug for OccupiedEntry<'_, K, V, A> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("OccupiedEntry")
             .field("key", self.key())
@@ -1230,7 +1283,7 @@ impl<K: Ord + fmt::Debug, V: fmt::Debug> fmt::Debug for OccupiedEntry<'_, K, V> 
     }
 }
 
-impl<K: Ord + fmt::Debug, V: fmt::Debug> fmt::Debug for Entry<'_, K, V> {
+impl<K: Ord + fmt::Debug, V: fmt::Debug, A: Allocator> fmt::Debug for Entry<'_, K, V, A> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match *self {
             Entry::Occupied(ref entry) => f.debug_tuple("Entry").field(entry).finish(),
